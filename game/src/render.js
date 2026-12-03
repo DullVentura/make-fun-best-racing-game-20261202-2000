@@ -1,0 +1,682 @@
+// SUNSET COAST GP — the renderer: a sunset coastal circuit seen from above,
+// a camera that follows the player, a HUD that always shows lap, position,
+// time, best lap and speed, and title / paused / results screens.
+import {
+  CAMERA_VIEW_WIDTH, CAR, DIFFICULTY, LAPS, PALETTE, ROAD_HALF, VIEW, WORLD,
+} from './config.js';
+import { TRACK, nearestTrack } from './world.js';
+
+export const SCREEN_TITLE = 'title';
+export const SCREEN_PLAY = 'play';
+export const SCREEN_PAUSED = 'paused';
+export const SCREEN_OVER = 'over';
+
+export const TITLE_UI = {
+  startBtn: { x: 90, y: 560, w: 420, h: 64 },
+  diffBtns: [
+    { key: 'rookie', x: 90, y: 470, w: 128, h: 56 },
+    { key: 'pro', x: 230, y: 470, w: 128, h: 56 },
+    { key: 'ace', x: 370, y: 470, w: 128, h: 56 },
+  ],
+};
+
+export function formatTime(ms) {
+  if (!Number.isFinite(ms)) return '--:--.--';
+  const total = Math.max(0, ms);
+  const m = Math.floor(total / 60000);
+  const s = Math.floor((total % 60000) / 1000);
+  const c = Math.floor((total % 1000) / 10);
+  return `${m}:${String(s).padStart(2, '0')}.${String(c).padStart(2, '0')}`;
+}
+
+export function kmh(speed) {
+  return Math.round(Math.max(0, speed) * 0.32);
+}
+
+const START_IDX = nearestTrack(1100, 1275).index;
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+export function createRenderer(canvas) {
+  const ctx = canvas.getContext('2d');
+  canvas.width = VIEW.width;
+  canvas.height = VIEW.height;
+
+  // The circuit path, built once.
+  const trackPath = new Path2D();
+  TRACK.points.forEach((p, i) => {
+    if (i === 0) trackPath.moveTo(p[0], p[1]);
+    else trackPath.lineTo(p[0], p[1]);
+  });
+  trackPath.closePath();
+
+  const kerbPath = { red: new Path2D(), white: new Path2D() };
+  {
+    const N = TRACK.count;
+    const stepLen = TRACK.length / N;
+    for (let i = 0; i < N; i += 1) {
+      if (TRACK.curvature[i] < 0.0011) continue;
+      const t = TRACK.tangents[i];
+      const nx = -t[1];
+      const ny = t[0];
+      for (const side of [-1, 1]) {
+        const ox = nx * side * (ROAD_HALF + 5);
+        const oy = ny * side * (ROAD_HALF + 5);
+        const p = TRACK.points[i];
+        const q = TRACK.points[(i + 1) % N];
+        const path = (Math.floor(i / 7) % 2 === 0) ? kerbPath.red : kerbPath.white;
+        path.moveTo(p[0] + ox, p[1] + oy);
+        path.lineTo(q[0] + ox, q[1] + oy);
+      }
+    }
+    void stepLen;
+  }
+
+  // Grandstand position: outside the start straight.
+  const standBase = TRACK.points[START_IDX];
+  const standTan = TRACK.tangents[START_IDX];
+  const standN = [-standTan[1], standTan[0]];
+
+  function drawWorld(state) {
+    const player = state.player;
+    const scale = VIEW.width / CAMERA_VIEW_WIDTH;
+    const viewW = VIEW.width / scale;
+    const viewH = VIEW.height / scale;
+    let cx = player.x;
+    let cy = player.y;
+    cx = Math.max(viewW / 2 - 120, Math.min(WORLD.width - viewW / 2 + 120, cx));
+    cy = Math.max(viewH / 2 - 120, Math.min(WORLD.height - viewH / 2 + 120, cy));
+    ctx.save();
+    ctx.scale(scale, scale);
+    ctx.translate(VIEW.width / scale / 2 - cx, VIEW.height / scale / 2 - cy);
+
+    // Sea around the island, sand rim, grass.
+    ctx.fillStyle = PALETTE.sea;
+    ctx.fillRect(cx - viewW / 2 - 40, cy - viewH / 2 - 40, viewW + 80, viewH + 80);
+    ctx.fillStyle = PALETTE.sand;
+    ctx.fillRect(-40, -40, WORLD.width + 80, WORLD.height + 80);
+    ctx.fillStyle = PALETTE.grass;
+    ctx.fillRect(0, 0, WORLD.width, WORLD.height);
+    // Mown stripes on the infield.
+    ctx.fillStyle = PALETTE.grassDark;
+    for (let i = 0; i < 8; i += 1) {
+      ctx.fillRect(0, 90 + i * 180, WORLD.width, 70);
+    }
+    // A lake in the infield.
+    ctx.fillStyle = '#2a7f8f';
+    ctx.beginPath();
+    ctx.ellipse(1180, 620, 150, 80, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.18)';
+    ctx.beginPath();
+    ctx.ellipse(1140, 600, 90, 34, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Corner names painted on the grass.
+    ctx.fillStyle = 'rgba(255,246,232,0.5)';
+    ctx.font = '700 26px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('COASTAL BEND', 1900, 700);
+    ctx.fillText('HAIRPIN', 700, 880);
+    ctx.fillText('SUNSET STRAIGHT', 1100, 1180);
+    ctx.font = '700 20px system-ui, sans-serif';
+    ctx.fillText('S-CURVES', 980, 640);
+
+    // Trees and tyre stacks.
+    for (const t of state.trees) {
+      if (t.kind === 'tree') {
+        ctx.fillStyle = '#173a24';
+        ctx.beginPath();
+        ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#2c6b3f';
+        ctx.beginPath();
+        ctx.arc(t.x - 3, t.y - 4, t.r * 0.62, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#22242a';
+        ctx.beginPath();
+        ctx.arc(t.x, t.y, t.r * 0.7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#e8e4da';
+        ctx.beginPath();
+        ctx.arc(t.x, t.y, t.r * 0.32, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Grandstands above the start straight, with a crowd.
+    for (let g = 0; g < 3; g += 1) {
+      const bx = standBase[0] + standN[0] * (150 + g * 0) - standTan[0] * (g - 1) * 150;
+      const by = standBase[1] + standN[1] * (150 + g * 0) - standTan[1] * (g - 1) * 150;
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.rotate(Math.atan2(standTan[1], standTan[0]));
+      ctx.fillStyle = '#241a3d';
+      roundRect(ctx, -70, -26, 140, 52, 8);
+      ctx.fill();
+      const crowd = ['#ff5e78', '#ffc93c', '#4fc3f7', '#69f0ae', '#f4f6f8'];
+      for (let r = 0; r < 3; r += 1) {
+        for (let c = 0; c < 9; c += 1) {
+          ctx.fillStyle = crowd[(r * 9 + c + g) % crowd.length];
+          ctx.beginPath();
+          ctx.arc(-56 + c * 14, -14 + r * 14, 4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    // The track: kerbs, asphalt, edges, centre dashes.
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = PALETTE.kerbRed;
+    ctx.lineWidth = 11;
+    ctx.stroke(kerbPath.red);
+    ctx.strokeStyle = PALETTE.kerbWhite;
+    ctx.stroke(kerbPath.white);
+    ctx.strokeStyle = PALETTE.asphalt;
+    ctx.lineWidth = ROAD_HALF * 2;
+    ctx.stroke(trackPath);
+    ctx.strokeStyle = PALETTE.asphaltLight;
+    ctx.lineWidth = ROAD_HALF * 2 - 14;
+    ctx.stroke(trackPath);
+    // Edge lines: two thin strokes along the road edges (not the centreline).
+    for (const side of [-1, 1]) {
+      const edge = new Path2D();
+      TRACK.points.forEach((p, i) => {
+        const t = TRACK.tangents[i];
+        const x = p[0] + -t[1] * side * (ROAD_HALF - 4);
+        const y = p[1] + t[0] * side * (ROAD_HALF - 4);
+        if (i === 0) edge.moveTo(x, y);
+        else edge.lineTo(x, y);
+      });
+      edge.closePath();
+      ctx.strokeStyle = PALETTE.edgeLine;
+      ctx.lineWidth = 3;
+      ctx.stroke(edge);
+    }
+    // Dashed centre line, thin — the wide yellow band used to drown the road.
+    ctx.save();
+    ctx.strokeStyle = PALETTE.centreLine;
+    ctx.lineWidth = 3;
+    ctx.setLineDash([26, 34]);
+    ctx.globalAlpha = 0.85;
+    ctx.stroke(trackPath);
+    ctx.restore();
+
+    // Start/finish: a checkered band across the road at sample 0.
+    {
+      const p = TRACK.points[0];
+      const t = TRACK.tangents[0];
+      const nx = -t[1];
+      const ny = t[0];
+      ctx.save();
+      ctx.translate(p[0], p[1]);
+      ctx.rotate(Math.atan2(t[1], t[0]));
+      const cell = 13;
+      for (let r = 0; r < 2; r += 1) {
+        for (let c = 0; c < 9; c += 1) {
+          ctx.fillStyle = (r + c) % 2 === 0 ? '#111111' : '#f5f1e6';
+          ctx.fillRect(-cell * 4.5 + c * cell, -ROAD_HALF + 4 + r * cell, cell, cell);
+        }
+      }
+      ctx.restore();
+    }
+
+    // Skid marks.
+    for (const s of state.skids) {
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      ctx.rotate(s.angle);
+      ctx.globalAlpha = s.life * 0.5;
+      ctx.fillStyle = '#14161c';
+      ctx.fillRect(-16, -9, 32, 4);
+      ctx.fillRect(-16, 5, 32, 4);
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+
+    // Particles: nitro flames and off-track dust.
+    for (const pt of state.particles) {
+      ctx.globalAlpha = Math.max(0, pt.life * 2.2);
+      ctx.fillStyle = pt.kind === 'flame' ? '#ffb13c' : '#cbb98f';
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, pt.kind === 'flame' ? 7 : 9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    // Cars, backmarkers first so the player draws on top.
+    const order = [...state.cars].sort((a, b) => a.position - b.position);
+    for (const car of order) drawCar(car, car === player);
+    ctx.restore();
+  }
+
+  function drawCar(car, isPlayer) {
+    ctx.save();
+    ctx.translate(car.x, car.y);
+    if (isPlayer) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, 32, 0, Math.PI * 2);
+      ctx.stroke();
+      // "YOU" arrow above the car.
+      ctx.fillStyle = '#ffc93c';
+      ctx.beginPath();
+      ctx.moveTo(0, -44);
+      ctx.lineTo(-9, -58);
+      ctx.lineTo(9, -58);
+      ctx.closePath();
+      ctx.fill();
+      ctx.font = '800 13px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('YOU', 0, -62);
+    }
+    ctx.rotate(car.angle);
+    // Headlight beams (sunset race, lights on).
+    ctx.fillStyle = 'rgba(255, 240, 180, 0.20)';
+    ctx.beginPath();
+    ctx.moveTo(20, -8);
+    ctx.lineTo(78, -26);
+    ctx.lineTo(78, 26);
+    ctx.lineTo(20, 8);
+    ctx.closePath();
+    ctx.fill();
+    // Body.
+    ctx.fillStyle = '#101216';
+    roundRect(ctx, -24, -13, 48, 26, 8);
+    ctx.fill();
+    ctx.fillStyle = car.color;
+    roundRect(ctx, -22, -11, 44, 22, 7);
+    ctx.fill();
+    // Racing stripe + cockpit + rear wing.
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillRect(-6, -3, 30, 6);
+    ctx.fillStyle = '#141a26';
+    roundRect(ctx, -4, -8, 16, 16, 4);
+    ctx.fill();
+    ctx.fillStyle = car.color;
+    ctx.fillRect(-24, -12, 5, 24);
+    // Number.
+    ctx.fillStyle = '#101216';
+    ctx.font = '800 12px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(car.number), -14, 0.5);
+    ctx.textBaseline = 'alphabetic';
+    // Nitro flame.
+    if (car.nitroOn) {
+      ctx.fillStyle = '#ff7a1a';
+      ctx.beginPath();
+      ctx.moveTo(-24, -7);
+      ctx.lineTo(-40 - Math.random() * 10, 0);
+      ctx.lineTo(-24, 7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#ffd23c';
+      ctx.beginPath();
+      ctx.moveTo(-24, -4);
+      ctx.lineTo(-34, 0);
+      ctx.lineTo(-24, 4);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawHud(state, screen, ui) {
+    const player = state.player;
+    // Top bar.
+    ctx.fillStyle = PALETTE.hudBg;
+    ctx.fillRect(0, 0, VIEW.width, 66);
+    ctx.fillStyle = PALETTE.accent;
+    ctx.fillRect(0, 66, VIEW.width, 3);
+    ctx.textBaseline = 'alphabetic';
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = PALETTE.muted;
+    ctx.font = '700 13px system-ui, sans-serif';
+    ctx.fillText('LAP', 20, 24);
+    ctx.fillText('POS', 130, 24);
+    ctx.fillStyle = PALETTE.text;
+    ctx.font = '800 30px system-ui, sans-serif';
+    const lapShow = Math.min(player.lap, LAPS);
+    ctx.fillStyle = player.lap === LAPS ? PALETTE.gold : PALETTE.text;
+    ctx.fillText(`${lapShow}/${LAPS}`, 20, 56);
+    ctx.fillStyle = player.position === 1 ? PALETTE.gold : PALETTE.text;
+    ctx.fillText(`${player.position}/8`, 130, 56);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = PALETTE.muted;
+    ctx.font = '700 13px system-ui, sans-serif';
+    ctx.fillText('TIME', 640, 24);
+    ctx.fillStyle = PALETTE.text;
+    ctx.font = '800 26px system-ui, sans-serif';
+    ctx.fillText(formatTime(state.raceTime * 1000), 640, 54);
+    const bestLap = player.lapTimes.length ? Math.min(...player.lapTimes) * 1000 : ui.best;
+    ctx.fillStyle = PALETTE.muted;
+    ctx.font = '700 15px system-ui, sans-serif';
+    ctx.fillText(`BEST LAP ${formatTime(bestLap)}`, 855, 42);
+
+    // Right cluster: nitro bar left, speed digits right — no overlap.
+    ctx.textAlign = 'left';
+    ctx.fillStyle = PALETTE.muted;
+    ctx.font = '700 11px system-ui, sans-serif';
+    ctx.fillText('NITRO', 1000, 24);
+    ctx.fillStyle = 'rgba(255,255,255,0.18)';
+    roundRect(ctx, 1000, 32, 120, 12, 6);
+    ctx.fill();
+    ctx.fillStyle = player.nitro > 25 ? '#ff9a3c' : '#ff5e78';
+    if (player.nitro > 0.5) {
+      roundRect(ctx, 1000, 32, 120 * (player.nitro / 100), 12, 6);
+      ctx.fill();
+    }
+    ctx.textAlign = 'right';
+    ctx.fillStyle = PALETTE.muted;
+    ctx.font = '700 13px system-ui, sans-serif';
+    ctx.fillText('SPEED', 1264, 24);
+    ctx.fillStyle = PALETTE.text;
+    ctx.font = '800 30px system-ui, sans-serif';
+    ctx.fillText(`${kmh(player.speed)}`, 1232, 56);
+    ctx.font = '700 14px system-ui, sans-serif';
+    ctx.fillStyle = PALETTE.muted;
+    ctx.fillText('km/h', 1264, 54);
+
+    // Minimap, bottom right.
+    drawMinimap(state);
+
+    // Controls hint, bottom left.
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(255,246,232,0.75)';
+    ctx.font = '600 13px system-ui, sans-serif';
+    ctx.fillText('↑ gas   ↓ brake   ← → steer   SPACE nitro   P pause   M mute', 16, VIEW.height - 14);
+
+    // Warnings and flashes.
+    if (state.phase === 'racing' && player.wrongWay) {
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ff4757';
+      ctx.font = '800 34px system-ui, sans-serif';
+      ctx.fillText('⚠ WRONG WAY — TURN AROUND', 640, 130);
+    }
+    if (state.phase === 'racing' && player.offTrack && Math.abs(player.speed) > 60) {
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffb13c';
+      ctx.font = '800 20px system-ui, sans-serif';
+      ctx.fillText('OFF TRACK — SLOW!', 640, 108);
+    }
+    if (state.goFlash > 0 && state.phase === 'racing') {
+      ctx.textAlign = 'center';
+      ctx.globalAlpha = Math.min(1, state.goFlash);
+      ctx.fillStyle = '#69f0ae';
+      ctx.font = '800 84px system-ui, sans-serif';
+      ctx.fillText('GO!', 640, 330);
+      ctx.globalAlpha = 1;
+    }
+    if (state.phase === 'countdown') {
+      const n = Math.ceil(state.countdown);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffc93c';
+      ctx.font = '800 110px system-ui, sans-serif';
+      ctx.fillText(n > 0 ? String(n) : 'GO!', 640, 350);
+      ctx.font = '700 22px system-ui, sans-serif';
+      ctx.fillStyle = PALETTE.text;
+      ctx.fillText('LIGHTS OUT IN…', 640, 250);
+    }
+    if (state.messageTime > 0 && state.phase === 'racing') {
+      ctx.textAlign = 'center';
+      ctx.globalAlpha = Math.min(1, state.messageTime);
+      ctx.fillStyle = PALETTE.gold;
+      ctx.font = '800 40px system-ui, sans-serif';
+      ctx.fillText(state.message, 640, 200);
+      ctx.globalAlpha = 1;
+    }
+    if (screen === SCREEN_PLAY && state.phase === 'racing' && ui.muted) {
+      ctx.textAlign = 'center';
+      ctx.fillStyle = PALETTE.muted;
+      ctx.font = '700 13px system-ui, sans-serif';
+      ctx.fillText('MUTED (M)', 640, VIEW.height - 14);
+    }
+  }
+
+  function drawMinimap(state) {
+    const w = 216;
+    const h = 132;
+    const x0 = VIEW.width - w - 16;
+    const y0 = VIEW.height - h - 34;
+    ctx.fillStyle = 'rgba(16, 10, 38, 0.78)';
+    roundRect(ctx, x0, y0, w, h, 10);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+    ctx.lineWidth = 1;
+    roundRect(ctx, x0, y0, w, h, 10);
+    ctx.stroke();
+    const sx = (w - 24) / WORLD.width;
+    const sy = (h - 24) / WORLD.height;
+    const s = Math.min(sx, sy);
+    const ox = x0 + 12 + ((w - 24) - WORLD.width * s) / 2;
+    const oy = y0 + 12 + ((h - 24) - WORLD.height * s) / 2;
+    ctx.strokeStyle = '#8b93a3';
+    ctx.lineWidth = 5;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    TRACK.points.forEach((p, i) => {
+      const x = ox + p[0] * s;
+      const y = oy + p[1] * s;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.closePath();
+    ctx.stroke();
+    ctx.strokeStyle = '#f5f1e6';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(ox + TRACK.points[0][0] * s - 4, oy + TRACK.points[0][1] * s);
+    ctx.lineTo(ox + TRACK.points[0][0] * s + 4, oy + TRACK.points[0][1] * s);
+    ctx.stroke();
+    for (const car of state.cars) {
+      ctx.fillStyle = car.color;
+      ctx.beginPath();
+      ctx.arc(ox + car.x * s, oy + car.y * s, car === state.player ? 6 : 4, 0, Math.PI * 2);
+      ctx.fill();
+      if (car === state.player) {
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(ox + car.x * s, oy + car.y * s, 8, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+    ctx.fillStyle = PALETTE.muted;
+    ctx.font = '700 11px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('SUNSET COAST — 5.9 KM', x0 + 10, y0 + 16);
+  }
+
+  function drawTitle(state, ui) {
+    ctx.fillStyle = 'rgba(12, 6, 30, 0.62)';
+    ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+    // Left panel.
+    ctx.fillStyle = 'rgba(23, 16, 46, 0.92)';
+    roundRect(ctx, 56, 56, 500, 608, 18);
+    ctx.fill();
+    ctx.strokeStyle = PALETTE.accent;
+    ctx.lineWidth = 2;
+    roundRect(ctx, 56, 56, 500, 608, 18);
+    ctx.stroke();
+    ctx.textAlign = 'left';
+    ctx.fillStyle = PALETTE.accent;
+    ctx.font = '800 22px system-ui, sans-serif';
+    ctx.fillText('MAKE.FUN  ·  SUNSET COAST', 90, 108);
+    ctx.fillStyle = PALETTE.text;
+    ctx.font = '800 64px system-ui, sans-serif';
+    ctx.fillText('SUNSET', 88, 172);
+    ctx.fillText('COAST GP', 88, 234);
+    ctx.fillStyle = PALETTE.muted;
+    ctx.font = '600 19px system-ui, sans-serif';
+    ctx.fillText('3 laps · 8 cars · one sunset.', 90, 268);
+    ctx.fillText('Out-brake them into the hairpin,', 90, 294);
+    ctx.fillText('save nitro for the straight.', 90, 320);
+
+    ctx.fillStyle = PALETTE.text;
+    ctx.font = '800 15px system-ui, sans-serif';
+    ctx.fillText('DIFFICULTY  —  press 1 / 2 / 3 or click', 90, 360);
+    const diffs = Object.entries(DIFFICULTY);
+    TITLE_UI.diffBtns.forEach((b, i) => {
+      const key = diffs[i][0];
+      const def = diffs[i][1];
+      const active = ui.difficulty === key;
+      ctx.fillStyle = active ? PALETTE.accent : 'rgba(255,255,255,0.10)';
+      roundRect(ctx, b.x, b.y, b.w, b.h, 10);
+      ctx.fill();
+      ctx.fillStyle = active ? '#1a1033' : PALETTE.text;
+      ctx.font = '800 16px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(def.label, b.x + b.w / 2, b.y + 24);
+      ctx.font = '600 11px system-ui, sans-serif';
+      ctx.fillText(key === 'rookie' ? 'chill' : key === 'pro' ? 'fight' : 'limit', b.x + b.w / 2, b.y + 42);
+    });
+    ctx.textAlign = 'left';
+
+    const b = TITLE_UI.startBtn;
+    ctx.fillStyle = PALETTE.gold;
+    roundRect(ctx, b.x, b.y, b.w, b.h, 12);
+    ctx.fill();
+    ctx.fillStyle = '#1a1033';
+    ctx.font = '800 26px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('▶  START RACE', b.x + b.w / 2, b.y + 42);
+    ctx.textAlign = 'left';
+
+    ctx.fillStyle = PALETTE.muted;
+    ctx.font = '600 15px system-ui, sans-serif';
+    ctx.fillText('↑ / W gas    ↓ / S brake    ← → / A D steer', 90, 664 - 40);
+    ctx.fillText('SPACE nitro    P pause    R restart    M mute', 90, 664 - 16);
+    if (ui.best) {
+      ctx.fillStyle = PALETTE.gold;
+      ctx.font = '800 17px system-ui, sans-serif';
+      ctx.fillText(`BEST RACE  ${formatTime(ui.best)}`, 90, 420);
+    } else {
+      ctx.fillStyle = PALETTE.muted;
+      ctx.font = '600 15px system-ui, sans-serif';
+      ctx.fillText('No race yet — set your first time.', 90, 420);
+    }
+    // Right side: live circuit behind the panel + a caption.
+    ctx.textAlign = 'right';
+    ctx.fillStyle = 'rgba(255,246,232,0.85)';
+    ctx.font = '700 16px system-ui, sans-serif';
+    ctx.fillText('The grid is waiting. The sun is not.', 1224, 690);
+  }
+
+  function drawPaused() {
+    ctx.fillStyle = 'rgba(12, 6, 30, 0.66)';
+    ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = PALETTE.text;
+    ctx.font = '800 64px system-ui, sans-serif';
+    ctx.fillText('PAUSED', 640, 330);
+    ctx.fillStyle = PALETTE.muted;
+    ctx.font = '600 20px system-ui, sans-serif';
+    ctx.fillText('P or ENTER to keep racing  ·  R to restart', 640, 380);
+  }
+
+  function drawResults(state, ui) {
+    const player = state.player;
+    ctx.fillStyle = 'rgba(12, 6, 30, 0.72)';
+    ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+    const px = 340;
+    const py = 84;
+    const pw = 600;
+    const ph = 552;
+    ctx.fillStyle = 'rgba(23, 16, 46, 0.95)';
+    roundRect(ctx, px, py, pw, ph, 18);
+    ctx.fill();
+    ctx.strokeStyle = player.position === 1 ? PALETTE.gold : PALETTE.accent;
+    ctx.lineWidth = 2;
+    roundRect(ctx, px, py, pw, ph, 18);
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    // Checkered flag strip.
+    for (let c = 0; c < 12; c += 1) {
+      ctx.fillStyle = c % 2 === 0 ? '#111' : '#f5f1e6';
+      ctx.fillRect(px + 40 + c * 22, py + 26, 22, 22);
+      ctx.fillStyle = c % 2 === 0 ? '#f5f1e6' : '#111';
+      ctx.fillRect(px + 40 + c * 22, py + 48, 22, 22);
+    }
+    ctx.fillStyle = PALETTE.text;
+    ctx.font = '800 54px system-ui, sans-serif';
+    const posWord = player.position === 1 ? 'YOU WIN!' : `P${player.position} — FINISH`;
+    ctx.fillText(posWord, 640, py + 140);
+    ctx.fillStyle = PALETTE.muted;
+    ctx.font = '600 18px system-ui, sans-serif';
+    ctx.fillText(
+      player.position === 1 ? 'Sunset Coast is yours. The crowd goes home happy.' : 'So close — the hairpin remembers everything.',
+      640, py + 172,
+    );
+    ctx.fillStyle = PALETTE.text;
+    ctx.font = '800 24px system-ui, sans-serif';
+    ctx.fillText(`TOTAL  ${formatTime(player.finishTime * 1000)}`, 640, py + 222);
+    const bestLap = player.lapTimes.length ? Math.min(...player.lapTimes) * 1000 : Infinity;
+    ctx.fillStyle = PALETTE.gold;
+    ctx.fillText(`BEST LAP  ${formatTime(bestLap)}`, 640, py + 256);
+    // Standings: gaps to the winner — a rival still racing shows +seconds
+    // from the distance left, never DNF (the race ends when YOU finish).
+    const order = [...state.cars].sort((a, b) => a.position - b.position);
+    const winner = order[0];
+    ctx.font = '700 18px system-ui, sans-serif';
+    order.forEach((car, i) => {
+      const y = py + 300 + i * 30;
+      const isPlayer = car === player;
+      ctx.fillStyle = isPlayer ? PALETTE.gold : PALETTE.text;
+      ctx.textAlign = 'left';
+      ctx.fillText(`${car.position}.`, px + 60, y);
+      ctx.fillStyle = car.color;
+      ctx.fillRect(px + 92, y - 13, 16, 16);
+      ctx.fillStyle = isPlayer ? PALETTE.gold : PALETTE.text;
+      ctx.fillText(car.name, px + 120, y);
+      ctx.textAlign = 'right';
+      let gap;
+      if (car === winner) {
+        gap = car.finished ? formatTime(car.finishTime * 1000) : formatTime(state.raceTime * 1000);
+      } else if (car.finished && winner.finished) {
+        gap = `+${(car.finishTime - winner.finishTime).toFixed(1)}s`;
+      } else {
+        const dist = Math.max(0, winner.s - car.s);
+        const pace = Math.max(120, car.speed || 300);
+        gap = `+${(dist / pace).toFixed(1)}s`;
+      }
+      ctx.fillText(gap, px + pw - 60, y);
+      ctx.textAlign = 'center';
+    });
+    ctx.fillStyle = PALETTE.muted;
+    ctx.font = '600 17px system-ui, sans-serif';
+    ctx.fillText('ENTER or CLICK — race again', 640, py + ph - 22);
+  }
+
+  function draw(state, screen, ui) {
+    ctx.clearRect(0, 0, VIEW.width, VIEW.height);
+    // Dusk sky behind everything.
+    const sky = ctx.createLinearGradient(0, 0, 0, VIEW.height);
+    sky.addColorStop(0, '#2b1b4d');
+    sky.addColorStop(0.55, '#7a2d5e');
+    sky.addColorStop(1, '#ff7a3c');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+    drawWorld(state);
+    if (screen === SCREEN_PLAY || screen === SCREEN_PAUSED) drawHud(state, screen, ui);
+    if (screen === SCREEN_TITLE) drawTitle(state, ui);
+    else if (screen === SCREEN_PAUSED) drawPaused();
+    else if (screen === SCREEN_OVER) drawResults(state, ui);
+  }
+
+  return { draw };
+}
