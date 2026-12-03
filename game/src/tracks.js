@@ -6,6 +6,9 @@
 // and a long sweeping bend.
 // HARBOUR HAIRPINS — the memorable one: an S-curve that feeds a sharp 180°
 // harbour hairpin, then a second tight left-hander on the way home.
+// CLIFFSIDE LOOP — the technical one: a top-right cliff hairpin, a fast
+// kink, then the CORKSCREW — two lefts folding back on themselves — and a
+// long downhill run home. Same spline, very different braking points.
 import { ROAD_HALF } from './config.js';
 
 const TWO_PI = Math.PI * 2;
@@ -30,6 +33,7 @@ export const TRACK_DEFS = [
     ],
     lake: [1180, 620, 150, 80],
     docks: null,
+    rocks: null,
     sea: '#1b6f7a',
     grass: '#274d33',
   },
@@ -60,8 +64,38 @@ export const TRACK_DEFS = [
       { x: 760, y: 240, w: 360, h: 90, color: '#c2a13a' },
       { x: 1900, y: 240, w: 300, h: 90, color: '#4a9a5e' },
     ],
+    rocks: null,
     sea: '#16324a',
     grass: '#223d2b',
+  },
+  {
+    id: 'cliffside',
+    name: 'CLIFFSIDE LOOP',
+    tagline: '4.8 KM · hairpin + corkscrew',
+    points: [
+      [300, 1150], [800, 1270], [1400, 1290], [1900, 1210],
+      [2150, 980], [2120, 680], [1900, 450], [1600, 360],
+      [1300, 330], [1080, 430], [1150, 620], [980, 760],
+      [760, 700], [560, 820], [420, 980],
+    ],
+    startRef: [1100, 1285],
+    labels: [
+      { x: 1980, y: 640, text: 'CLIFF HAIRPIN', size: 26 },
+      { x: 1080, y: 520, text: 'CORKSCREW', size: 26 },
+      { x: 620, y: 880, text: 'DOUBLE APEX', size: 22 },
+      { x: 1150, y: 1190, text: 'RIDGE STRAIGHT', size: 22 },
+    ],
+    lake: null,
+    docks: null,
+    // Grey rock slabs on the cliffs above the corkscrew (world units).
+    rocks: [
+      { x: 850, y: 180, w: 380, h: 80, color: '#5a5f6b' },
+      { x: 1300, y: 160, w: 300, h: 80, color: '#4a4f5b' },
+      { x: 1650, y: 220, w: 260, h: 70, color: '#646a76' },
+      { x: 250, y: 420, w: 220, h: 70, color: '#545964' },
+    ],
+    sea: '#241a4e',
+    grass: '#1e3a2c',
   },
 ];
 
