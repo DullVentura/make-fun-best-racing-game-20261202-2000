@@ -22,6 +22,7 @@ Or open `game/index.html` from any static server. No network requests, no build 
 - **1 / 2 / 3** difficulty (Rookie / Pro / Ace), **T** switch track, **P** pause, **R** restart, **M** mute
 - Mouse: click START RACE, pick a track and a difficulty, or click to race again
 - Hold a slide through a corner for tyre smoke, skid marks and a small drift boost
+- Brake where the red chevrons say so — the corner rewards it; scrape the wall and sparks fly
 
 ## What is in here
 
@@ -30,7 +31,7 @@ Or open `game/index.html` from any static server. No network requests, no build 
 - `main.ts` — the entry program: copies `game/` + `screenshots/` to `/output` and writes `dossier.json`
 - `vendor/makefun-game.ts` — the kit's dossier library, unchanged
 
-Two circuits: **Sunset Coast** (5.1 km coastal loop with a hairpin, S-curves and a sweeping coastal bend) and **Harbour Hairpins** (4.9 km, an S-curve feeding a sharp 180° hairpin plus a dockside U-turn). The eight cars are told apart by body shape — coupe, hatchback, open-wheeler, pickup, sedan, wagon, roadster and van — not just paint. The AI field of seven rivals brakes for corners (brake lights show it), overtakes, and rubber-bands just enough to keep the fight honest. Lap times are ~12 s; a clean race is ~36 s.
+Three circuits: **Sunset Coast** (5.1 km coastal loop with a hairpin, S-curves and a sweeping coastal bend), **Harbour Hairpins** (4.9 km, an S-curve feeding a sharp 180° hairpin plus a dockside U-turn), and **Cliffside Loop** (4.8 km, a cliff hairpin, a fast kink and the Corkscrew — two lefts folding back on themselves). The eight cars are told apart by body shape — coupe, hatchback, open-wheeler, pickup, sedan, wagon, roadster and van — not just paint. The AI field of seven rivals brakes for corners (brake lights show it), overtakes, and rubber-bands just enough to keep the fight honest. Lap times are ~12 s; a clean race is ~36 s. A five-light start gantry counts the lights out; the live standings tower shows the gap to every rival; at full speed the frame streaks past you.
 
 ---
 
