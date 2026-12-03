@@ -1,119 +1,23 @@
-// SUNSET COAST GP — the world: a closed-loop coastal circuit, eight cars,
-// arcade physics, lap/position tracking, nitro, and a tiny particle system.
-// Everything is seeded, so the same seed always gives the same race.
+// SUNSET COAST GP — the world: a circuit (either of the two tracks), eight
+// cars, arcade physics, nitro, and particles. Everything is seeded, so the
+// same seed always gives the same race. Track definitions live in tracks.js,
+// rival racecraft in opponents.js, drift effects in drift.js, lap and
+// position bookkeeping in race.js — this file only steps the simulation.
 import {
-  CAR, CAR_COUNT, COUNTDOWN, DIFFICULTY, DRIVERS, LAPS, ROAD_HALF, STEP, TRACK_POINTS,
+  CAR, CAR_COUNT, COUNTDOWN, DIFFICULTY, DRIVERS, ROAD_HALF, STEP,
 } from './config.js';
+import { buildTrack, nearestOn, trackDefById } from './tracks.js';
+import { aiInput } from './opponents.js';
+import { DRIFT_BOOST_MULT, updateDrift } from './drift.js';
+import {
+  EVENT_FINAL_LAP, EVENT_FINISH, EVENT_GO, EVENT_LAP,
+  lapCompleted, updatePositions,
+} from './race.js';
 
-export const EVENT_GO = 1;
-export const EVENT_LAP = 2;
-export const EVENT_FINISH = 4;
-export const EVENT_FINAL_LAP = 8;
+export { EVENT_GO, EVENT_LAP, EVENT_FINISH, EVENT_FINAL_LAP };
+export { STEP };
 
 const TWO_PI = Math.PI * 2;
-
-/** Catmull-Rom closed spline through the control points, resampled evenly. */
-function buildTrack() {
-  const pts = TRACK_POINTS;
-  const n = pts.length;
-  const raw = [];
-  const SEGMENTS = 24;
-  for (let i = 0; i < n; i += 1) {
-    const p0 = pts[(i - 1 + n) % n];
-    const p1 = pts[i];
-    const p2 = pts[(i + 1) % n];
-    const p3 = pts[(i + 2) % n];
-    for (let j = 0; j < SEGMENTS; j += 1) {
-      const t = j / SEGMENTS;
-      const t2 = t * t;
-      const t3 = t2 * t;
-      raw.push([
-        0.5 * ((2 * p1[0]) + (-p0[0] + p2[0]) * t + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3),
-        0.5 * ((2 * p1[1]) + (-p0[1] + p2[1]) * t + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3),
-      ]);
-    }
-  }
-  // Resample to even arc length so "distance along track" is honest.
-  const cum = [0];
-  for (let i = 1; i <= raw.length; i += 1) {
-    const a = raw[i - 1];
-    const b = raw[i % raw.length];
-    cum.push(cum[i - 1] + Math.hypot(b[0] - a[0], b[1] - a[1]));
-  }
-  const length = cum[raw.length];
-  const count = 720;
-  const step = length / count;
-  const points = [];
-  let j = 0;
-  for (let i = 0; i < count; i += 1) {
-    const target = i * step;
-    while (j < raw.length - 1 && cum[j + 1] < target) j += 1;
-    const a = raw[j];
-    const b = raw[(j + 1) % raw.length];
-    const segLen = cum[j + 1] - cum[j] || 1;
-    const f = (target - cum[j]) / segLen;
-    points.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
-  }
-  const tangents = points.map((p, i) => {
-    const q = points[(i + 1) % count];
-    const r = points[(i - 1 + count) % count];
-    const dx = q[0] - r[0];
-    const dy = q[1] - r[1];
-    const len = Math.hypot(dx, dy) || 1;
-    return [dx / len, dy / len];
-  });
-  // Curvature per point (for kerbs, AI braking and corner names).
-  const curvature = points.map((p, i) => {
-    const a = Math.atan2(tangents[i][1], tangents[i][0]);
-    const b = Math.atan2(tangents[(i + 1) % count][1], tangents[(i + 1) % count][0]);
-    let d = b - a;
-    while (d > Math.PI) d -= TWO_PI;
-    while (d < -Math.PI) d += TWO_PI;
-    return Math.abs(d) / step;
-  });
-  // Rotate the resampled loop so sample 0 is the start/finish line on the
-  // bottom straight: lap 0, the grid and the checkered band all agree.
-  let startIdx = 0;
-  let startD = Infinity;
-  for (let i = 0; i < count; i += 1) {
-    const dx = points[i][0] - 1100;
-    const dy = points[i][1] - 1275;
-    const d = dx * dx + dy * dy;
-    if (d < startD) { startD = d; startIdx = i; }
-  }
-  const rot = (arr) => arr.slice(startIdx).concat(arr.slice(0, startIdx));
-  return { points: rot(points), tangents: rot(tangents), curvature: rot(curvature), length, count };
-}
-
-export const TRACK = buildTrack();
-
-/** Nearest track sample to (x, y): index and distance. Coarse scan then refine. */
-export function nearestTrack(x, y) {
-  const { points, count } = TRACK;
-  let best = 0;
-  let bestD = Infinity;
-  for (let i = 0; i < count; i += 16) {
-    const dx = points[i][0] - x;
-    const dy = points[i][1] - y;
-    const d = dx * dx + dy * dy;
-    if (d < bestD) { bestD = d; best = i; }
-  }
-  for (let k = -16; k <= 16; k += 1) {
-    const i = (best + k + count) % count;
-    const dx = points[i][0] - x;
-    const dy = points[i][1] - y;
-    const d = dx * dx + dy * dy;
-    if (d < bestD) { bestD = d; best = i; }
-  }
-  return { index: best, dist: Math.sqrt(bestD) };
-}
-
-function angleDiff(a, b) {
-  let d = a - b;
-  while (d > Math.PI) d -= TWO_PI;
-  while (d < -Math.PI) d += TWO_PI;
-  return d;
-}
 
 /** One car on the grid. */
 function makeCar(index, random) {
@@ -137,7 +41,11 @@ function makeCar(index, random) {
     offTrack: false,
     nitro: CAR.nitroMax,
     nitroOn: false,
+    braking: false,
     skidding: false,
+    drifting: false,
+    driftTime: 0,
+    driftBoost: false,
     wrongWay: false,
     // AI personality.
     aiOffset: (random() - 0.5) * 56,
@@ -147,10 +55,13 @@ function makeCar(index, random) {
   };
 }
 
-export function createWorld(random) {
+export function createWorld(random, trackId = 'sunset') {
   const state = {
     random,
     difficulty: 'pro',
+    trackId,
+    trackDef: trackDefById(trackId),
+    track: null, // built by reset() below
     phase: 'countdown', // countdown | racing | finished
     countdown: COUNTDOWN,
     raceTime: 0,
@@ -160,6 +71,7 @@ export function createWorld(random) {
     lapFlash: 0,
     finalLapFlash: 0,
     goFlash: 0,
+    driftFlash: 0,
     skids: [],
     particles: [],
     trees: [],
@@ -167,32 +79,36 @@ export function createWorld(random) {
     messageTime: 0,
   };
 
-  // Scatter trees and tyre stacks in the infield, clear of the road.
-  for (let i = 0; i < 90; i += 1) {
-    const x = 120 + random() * 2160;
-    const y = 120 + random() * 1260;
-    if (nearestTrack(x, y).dist < ROAD_HALF + 70) continue;
-    state.trees.push({ x, y, r: 12 + random() * 16, kind: random() < 0.72 ? 'tree' : 'tyre' });
+  function scatterTrees() {
+    // Trees and tyre stacks in the infield, clear of the road.
+    state.trees = [];
+    for (let i = 0; i < 90; i += 1) {
+      const x = 120 + random() * 2160;
+      const y = 120 + random() * 1260;
+      if (nearestOn(state.track, x, y).dist < ROAD_HALF + 70) continue;
+      state.trees.push({ x, y, r: 12 + random() * 16, kind: random() < 0.72 ? 'tree' : 'tyre' });
+    }
   }
 
   function placeOnGrid() {
+    const track = state.track;
     // Start line: the sample nearest the bottom straight, rotated to index 0.
     // The grid sits just behind it, two columns, player at the back for drama.
-    const start = nearestTrack(1100, 1275).index;
+    const start = nearestOn(track, state.trackDef.startRef[0], state.trackDef.startRef[1]).index;
     for (let i = 0; i < CAR_COUNT; i += 1) {
       const car = state.cars[i];
       const row = Math.floor(i / 2);
       const col = i % 2 === 0 ? -1 : 1;
-      const idx = (start - 26 - row * 16 + TRACK.count) % TRACK.count;
-      const p = TRACK.points[idx];
-      const t = TRACK.tangents[idx];
+      const idx = (start - 26 - row * 16 + track.count) % track.count;
+      const p = track.points[idx];
+      const t = track.tangents[idx];
       const nx = -t[1];
       const ny = t[0];
       car.x = p[0] + nx * col * 30;
       car.y = p[1] + ny * col * 30;
       car.angle = Math.atan2(t[1], t[0]);
       car.speed = 0;
-      car.s = ((idx / TRACK.count) * TRACK.length) - TRACK.length; // behind the line
+      car.s = ((idx / track.count) * track.length) - track.length; // behind the line
       car.lap = 1;
       car.lapStartTime = 0;
       car.lapTimes = [];
@@ -200,10 +116,23 @@ export function createWorld(random) {
       car.finishTime = 0;
       car.nitro = CAR.nitroMax;
       car.wrongWay = false;
+      car.drifting = false;
+      car.driftTime = 0;
+      car.driftBoost = false;
     }
   }
 
-  function reset(difficulty = 'pro') {
+  function reset(difficulty = 'pro', nextTrackId) {
+    if (nextTrackId && nextTrackId !== state.trackId) {
+      state.trackId = nextTrackId;
+      state.trackDef = trackDefById(nextTrackId);
+      state.track = buildTrack(state.trackDef);
+      scatterTrees();
+    }
+    if (!state.track) {
+      state.track = buildTrack(state.trackDef);
+      scatterTrees();
+    }
     state.difficulty = difficulty in DIFFICULTY ? difficulty : 'pro';
     state.phase = 'countdown';
     state.countdown = COUNTDOWN;
@@ -214,84 +143,41 @@ export function createWorld(random) {
     state.lapFlash = 0;
     state.finalLapFlash = 0;
     state.goFlash = 0;
+    state.driftFlash = 0;
     state.message = '';
     state.messageTime = 0;
     state.cars = [];
     for (let i = 0; i < CAR_COUNT; i += 1) state.cars.push(makeCar(i, random));
     state.player = state.cars[0];
     placeOnGrid();
-    updatePositions();
-  }
-
-  function updatePositions() {
-    const order = [...state.cars].sort((a, b) => {
-      const pa = (a.finished ? 1e9 - a.finishTime : 0) + a.s;
-      const pb = (b.finished ? 1e9 - b.finishTime : 0) + b.s;
-      return pb - pa;
-    });
-    order.forEach((car, i) => { car.position = i + 1; });
-    state.positions = order.map((c) => c.index);
-  }
-
-  /** AI (and the shot autopilot): steer at a point ahead on the racing line. */
-  function aiInput(car, dt) {
-    const diff = DIFFICULTY[state.difficulty];
-    const near = nearestTrack(car.x, car.y);
-    const lookAhead = 90 + Math.max(0, car.speed) * 0.42;
-    const targetIdx = (near.index + Math.round(lookAhead / (TRACK.length / TRACK.count))) % TRACK.count;
-    const tp = TRACK.points[targetIdx];
-    const wob = Math.sin(state.raceTime * 0.9 + car.aiWobble) * 8;
-    const tx = tp[0] + -TRACK.tangents[targetIdx][1] * (car.aiOffset + wob);
-    const ty = tp[1] + TRACK.tangents[targetIdx][0] * (car.aiOffset + wob);
-    const wantAngle = Math.atan2(ty - car.y, tx - car.x);
-    let steer = Math.max(-1, Math.min(1, angleDiff(wantAngle, car.angle) * 2.4));
-    // Overtake: a rival right ahead gets steered around, not rammed.
-    for (const other of state.cars) {
-      if (other === car) continue;
-      const dx = other.x - car.x;
-      const dy = other.y - car.y;
-      const ahead = dx * Math.cos(car.angle) + dy * Math.sin(car.angle);
-      const side = -dx * Math.sin(car.angle) + dy * Math.cos(car.angle);
-      if (ahead > 0 && ahead < 110 && Math.abs(side) < 46) {
-        steer = Math.max(-1, Math.min(1, steer + (car.index % 2 === 0 ? 0.55 : -0.55)));
-        break;
-      }
-    }
-    // Brake for the corner ahead: the tighter it is, the slower.
-    let corner = 0;
-    for (let k = 0; k < 26; k += 1) corner = Math.max(corner, TRACK.curvature[(near.index + k) % TRACK.count]);
-    const cornerSpeed = Math.max(230, 640 - corner * 62000);
-    const pace = CAR.topSpeed * diff.aiPace * car.aiPace * diff.aiSkill;
-    const target = Math.min(pace, cornerSpeed);
-    car.targetSpeed = target;
-    const throttle = car.speed < target ? 1 : 0;
-    const brake = car.speed > target + 60 ? 1 : 0;
-    // Rubber-band: a little help when last, a little restraint when leading.
-    const band = car.position >= 7 ? 1.04 : car.position <= 2 ? 0.985 : 1;
-    return { steer, throttle, brake, nitro: false, band };
+    updatePositions(state);
   }
 
   function stepCar(car, input, dt, isPlayer) {
+    const track = state.track;
     const wasOff = car.offTrack;
-    const near = nearestTrack(car.x, car.y);
+    const near = nearestOn(track, car.x, car.y);
     car.offTrack = near.dist > ROAD_HALF;
     // Track progress: unwrap the nearest arc position around the previous
     // one, so crossing the start/finish line moves s smoothly past 0/length.
-    const arc = (near.index / TRACK.count) * TRACK.length;
+    const arc = (near.index / track.count) * track.length;
     let unwrapped = arc;
-    while (unwrapped - car.s > TRACK.length / 2) unwrapped -= TRACK.length;
-    while (unwrapped - car.s < -TRACK.length / 2) unwrapped += TRACK.length;
+    while (unwrapped - car.s > track.length / 2) unwrapped -= track.length;
+    while (unwrapped - car.s < -track.length / 2) unwrapped += track.length;
     car.s = unwrapped;
-    car.lap = Math.max(1, Math.floor(car.s / TRACK.length) + 1);
+    car.lap = Math.max(1, Math.floor(car.s / track.length) + 1);
     // Wrong way: moving against the track direction while on the road.
     const heading = [Math.cos(car.angle), Math.sin(car.angle)];
-    const along = heading[0] * TRACK.tangents[near.index][0] + heading[1] * TRACK.tangents[near.index][1];
+    const along = heading[0] * track.tangents[near.index][0] + heading[1] * track.tangents[near.index][1];
     car.wrongWay = !car.offTrack && car.speed > 60 && along < -0.25;
 
     const band = input.band ?? 1;
-    const top = (car.offTrack ? CAR.offTrackTopSpeed : CAR.topSpeed) * band;
+    // A drift held through a corner pays a small speed bonus (see drift.js).
+    const boost = car.driftBoost ? DRIFT_BOOST_MULT : 1;
+    const top = (car.offTrack ? CAR.offTrackTopSpeed : CAR.topSpeed) * band * boost;
     const nitro = isPlayer && input.nitro && car.nitro > 1 && car.speed > 40;
     car.nitroOn = nitro;
+    car.braking = !!input.brake;
     if (nitro) {
       car.nitro = Math.max(0, car.nitro - CAR.nitroDrain * dt);
     } else {
@@ -310,18 +196,18 @@ export function createWorld(random) {
     const steerAuthority = Math.min(1, Math.abs(car.speed) / 200) * (1 - Math.min(0.45, Math.abs(car.speed) / 2200));
     car.angle += input.steer * CAR.steerRate * steerAuthority * dt * Math.sign(car.speed || 1);
     // Grip: velocity follows the heading, with a little slide at the limit.
-    const slide = Math.abs(input.steer) > 0.85 && Math.abs(car.speed) > 420 ? 0.35 : 0;
+    const slide = Math.abs(input.steer) > 0.85 && Math.abs(car.speed) > 320 ? 0.35 : 0;
     const vx = Math.cos(car.angle) * car.speed;
     const vy = Math.sin(car.angle) * car.speed;
     car.x += vx * dt * (1 - slide * 0.3);
     car.y += vy * dt * (1 - slide * 0.3);
-    car.skidding = slide > 0 || (Math.abs(input.steer) > 0.7 && Math.abs(car.speed) > 500);
+    car.skidding = slide > 0 || (Math.abs(input.steer) > 0.7 && Math.abs(car.speed) > 400);
 
     // The wall: the road edge pushes the car back and scrubs speed — but the
     // penalty is rate-limited, so scraping along it does not stop the car dead.
-    const after = nearestTrack(car.x, car.y);
+    const after = nearestOn(track, car.x, car.y);
     if (after.dist > ROAD_HALF + CAR.radius) {
-      const p = TRACK.points[after.index];
+      const p = track.points[after.index];
       const dx = car.x - p[0];
       const dy = car.y - p[1];
       const d = Math.hypot(dx, dy) || 1;
@@ -334,16 +220,14 @@ export function createWorld(random) {
       }
       if (isPlayer && !wasOff) state.message = '';
     }
-    if (car.skidding && Math.abs(car.speed) > 200) {
-      state.skids.push({ x: car.x, y: car.y, angle: car.angle, life: 1 });
-      if (state.skids.length > 220) state.skids.splice(0, state.skids.length - 220);
-    }
+    // Drift: smoke, skid marks and the boost (drift.js owns the effects).
+    updateDrift(state, car, dt, input);
     if (nitro) {
       const bx = car.x - Math.cos(car.angle) * 26;
       const by = car.y - Math.sin(car.angle) * 26;
-      state.particles.push({ x: bx, y: by, vx: -Math.cos(car.angle) * 120, vy: -Math.sin(car.angle) * 120, life: 0.35, kind: 'flame' });
+      state.particles.push({ x: bx, y: by, vx: -Math.cos(car.angle) * 120, vy: -Math.sin(car.angle) * 120, life: 0.35, maxLife: 0.35, kind: 'flame' });
     } else if (car.offTrack && Math.abs(car.speed) > 120) {
-      state.particles.push({ x: car.x, y: car.y, vx: (random() - 0.5) * 60, vy: (random() - 0.5) * 60, life: 0.5, kind: 'dust' });
+      state.particles.push({ x: car.x, y: car.y, vx: (random() - 0.5) * 60, vy: (random() - 0.5) * 60, life: 0.5, maxLife: 0.5, kind: 'dust' });
     }
   }
 
@@ -373,36 +257,6 @@ export function createWorld(random) {
     }
   }
 
-  function lapCompleted(car) {
-    const t = state.raceTime - car.lapStartTime;
-    car.lapTimes.push(t);
-    car.lapStartTime = state.raceTime;
-    car.nitro = Math.min(CAR.nitroMax, car.nitro + CAR.nitroLapBonus);
-    if (car === state.player) {
-      if (car.lap - 1 >= LAPS) {
-        car.finished = true;
-        car.finishTime = state.raceTime;
-        state.phase = 'finished';
-        return EVENT_FINISH;
-      }
-      if (car.lap === LAPS) {
-        state.finalLapFlash = 2.2;
-        state.message = 'FINAL LAP!';
-        state.messageTime = 2.2;
-        return EVENT_LAP | EVENT_FINAL_LAP;
-      }
-      state.lapFlash = 1.6;
-      state.message = `LAP ${car.lap} / ${LAPS}`;
-      state.messageTime = 1.6;
-      return EVENT_LAP;
-    }
-    if (car.lap - 1 >= LAPS && !car.finished) {
-      car.finished = true;
-      car.finishTime = state.raceTime;
-    }
-    return 0;
-  }
-
   function step(dt, playerInput) {
     let events = 0;
     if (state.phase === 'countdown') {
@@ -422,6 +276,7 @@ export function createWorld(random) {
     state.lapFlash = Math.max(0, state.lapFlash - dt);
     state.finalLapFlash = Math.max(0, state.finalLapFlash - dt);
     state.goFlash = Math.max(0, state.goFlash - dt);
+    state.driftFlash = Math.max(0, state.driftFlash - dt);
     state.messageTime = Math.max(0, state.messageTime - dt);
 
     for (const car of state.cars) {
@@ -429,15 +284,15 @@ export function createWorld(random) {
       if (car === state.player) {
         if (!car.finished) stepCar(car, playerInput, dt, true);
       } else if (!car.finished) {
-        stepCar(car, aiInput(car, dt), dt, false);
+        stepCar(car, aiInput(state, car, dt), dt, false);
       } else {
         // Finished rivals cruise on at parade pace.
         stepCar(car, { steer: 0, throttle: car.speed < 260 ? 1 : 0, brake: 0, nitro: false }, dt, false);
       }
-      if (car.lap !== beforeLap && car.lap > beforeLap) events |= lapCompleted(car);
+      if (car.lap !== beforeLap && car.lap > beforeLap) events |= lapCompleted(state, car);
     }
     collideCars();
-    updatePositions();
+    updatePositions(state);
     for (const s of state.skids) s.life -= dt * 0.25;
     state.skids = state.skids.filter((s) => s.life > 0);
     for (const p of state.particles) {
@@ -450,7 +305,5 @@ export function createWorld(random) {
   }
 
   reset('pro');
-  return { state, reset, step, aiInput, TRACK };
+  return { state, reset, step, aiInput: (car, dt) => aiInput(state, car, dt) };
 }
-
-export { STEP };
