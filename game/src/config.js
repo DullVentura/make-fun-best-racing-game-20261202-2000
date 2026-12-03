@@ -22,14 +22,6 @@ export const CAR_COUNT = 8;
 /** Half the drivable road width, in world units. */
 export const ROAD_HALF = 56;
 
-/** Closed-loop control points of the Sunset Coast circuit (world units). */
-export const TRACK_POINTS = [
-  [300, 1150], [800, 1260], [1400, 1280], [1900, 1200],
-  [2150, 950], [2100, 620], [1850, 420], [1500, 330],
-  [1150, 380], [850, 520], [700, 750], [850, 1000],
-  [600, 1080], [350, 950],
-];
-
 /** Car physics (arcade: forgiving, fast, fun in the first ten seconds). */
 export const CAR = {
   length: 44,
