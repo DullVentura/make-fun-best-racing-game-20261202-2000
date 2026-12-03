@@ -218,6 +218,19 @@ export function createWorld(random, trackId = 'sunset') {
         car.wallTime = state.raceTime;
         car.speed *= 0.88;
       }
+      // Wall scrape: orange sparks fly off the wall, so the scrape reads
+      // without sound (and the player knows exactly when they touched it).
+      if (Math.abs(car.speed) > 300 && state.particles.length < 240) {
+        for (let k = 0; k < 3; k += 1) {
+          state.particles.push({
+            x: car.x + (dx / d) * 22 + (state.random() - 0.5) * 14,
+            y: car.y + (dy / d) * 22 + (state.random() - 0.5) * 14,
+            vx: (dx / d) * 160 + (state.random() - 0.5) * 120,
+            vy: (dy / d) * 160 + (state.random() - 0.5) * 120,
+            life: 0.3, maxLife: 0.3, kind: 'spark',
+          });
+        }
+      }
       if (isPlayer && !wasOff) state.message = '';
     }
     // Drift: smoke, skid marks and the boost (drift.js owns the effects).
