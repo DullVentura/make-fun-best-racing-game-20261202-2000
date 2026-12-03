@@ -70,12 +70,13 @@ export function stageShot(name, world) {
       drifting: p.drifting, smoke: world.state.particles.filter((x) => x.kind === 'smoke').length,
     };
   };
-  const track = name === 'race2' || name === 'battle2' ? 'harbour' : 'sunset';
+  const track = name === 'race2' || name === 'battle2' ? 'harbour'
+    : name === 'race3' ? 'cliffside' : 'sunset';
   world.reset('pro', track);
   const player = world.state.player;
   player.aiPace = 1.04; // the shot player is quick, so the fight is on screen
   if (name === 'start') {
-    simulate(world, 0.6); // lights still counting down, grid lined up
+    simulate(world, 2.4); // four of the five start lights lit, grid lined up
     return { screen: SCREEN_PLAY, best: 0, debug: debug() };
   }
   if (name === 'battle') {
@@ -86,6 +87,12 @@ export function stageShot(name, world) {
     // The cover: Harbour, lap 2, sliding through the S-curves with smoke
     // and the pack in frame — BEST LAP already shows a real time.
     simulateUntilDriftAt(world, 21.9);
+    return { screen: SCREEN_PLAY, best: 0, debug: debug() };
+  }
+  if (name === 'race3') {
+    // The cover: Cliffside, lap 2, sliding through the cliff hairpin with
+    // the pack still close — the new track reads at a glance.
+    simulateUntilDriftAt(world, 14.0);
     return { screen: SCREEN_PLAY, best: 0, debug: debug() };
   }
   if (name === 'battle2') {
