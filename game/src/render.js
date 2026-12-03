@@ -4,7 +4,9 @@
 import {
   CAMERA_VIEW_WIDTH, CAR, DIFFICULTY, LAPS, PALETTE, ROAD_HALF, VIEW, WORLD,
 } from './config.js';
-import { TRACK, nearestTrack } from './world.js';
+import { nearestOn, TRACK_DEFS } from './tracks.js';
+import { paintCarBody } from './opponents.js';
+import { resultGap } from './race.js';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
@@ -14,9 +16,13 @@ export const SCREEN_OVER = 'over';
 export const TITLE_UI = {
   startBtn: { x: 90, y: 560, w: 420, h: 64 },
   diffBtns: [
-    { key: 'rookie', x: 90, y: 470, w: 128, h: 56 },
-    { key: 'pro', x: 230, y: 470, w: 128, h: 56 },
-    { key: 'ace', x: 370, y: 470, w: 128, h: 56 },
+    { key: 'rookie', x: 90, y: 462, w: 128, h: 52 },
+    { key: 'pro', x: 230, y: 462, w: 128, h: 52 },
+    { key: 'ace', x: 370, y: 462, w: 128, h: 52 },
+  ],
+  trackBtns: [
+    { id: 'sunset', x: 90, y: 366, w: 200, h: 48 },
+    { id: 'harbour', x: 302, y: 366, w: 208, h: 48 },
   ],
 };
 
@@ -33,8 +39,6 @@ export function kmh(speed) {
   return Math.round(Math.max(0, speed) * 0.32);
 }
 
-const START_IDX = nearestTrack(1100, 1275).index;
-
 function roundRect(ctx, x, y, w, h, r) {
   ctx.beginPath();
   ctx.moveTo(x + r, y);
@@ -50,43 +54,66 @@ export function createRenderer(canvas) {
   canvas.width = VIEW.width;
   canvas.height = VIEW.height;
 
-  // The circuit path, built once.
-  const trackPath = new Path2D();
-  TRACK.points.forEach((p, i) => {
-    if (i === 0) trackPath.moveTo(p[0], p[1]);
-    else trackPath.lineTo(p[0], p[1]);
-  });
-  trackPath.closePath();
+  // Per-track geometry, rebuilt when the selected circuit changes: the
+  // circuit path, the red/white kerbs on the corners, the racing line
+  // through the sharp corners, and the grandstand by the start straight.
+  let builtFor = null;
+  let trackPath = null;
+  let kerbPath = null;
+  let raceLinePath = null;
+  let standBase = null;
+  let standTan = null;
+  let standN = null;
 
-  const kerbPath = { red: new Path2D(), white: new Path2D() };
-  {
-    const N = TRACK.count;
-    const stepLen = TRACK.length / N;
+  function rebuildTrackGeometry(track, def) {
+    builtFor = track;
+    trackPath = new Path2D();
+    track.points.forEach((p, i) => {
+      if (i === 0) trackPath.moveTo(p[0], p[1]);
+      else trackPath.lineTo(p[0], p[1]);
+    });
+    trackPath.closePath();
+
+    kerbPath = { red: new Path2D(), white: new Path2D() };
+    raceLinePath = new Path2D();
+    const N = track.count;
     for (let i = 0; i < N; i += 1) {
-      if (TRACK.curvature[i] < 0.0011) continue;
-      const t = TRACK.tangents[i];
+      const t = track.tangents[i];
       const nx = -t[1];
       const ny = t[0];
-      for (const side of [-1, 1]) {
-        const ox = nx * side * (ROAD_HALF + 5);
-        const oy = ny * side * (ROAD_HALF + 5);
-        const p = TRACK.points[i];
-        const q = TRACK.points[(i + 1) % N];
-        const path = (Math.floor(i / 7) % 2 === 0) ? kerbPath.red : kerbPath.white;
-        path.moveTo(p[0] + ox, p[1] + oy);
-        path.lineTo(q[0] + ox, q[1] + oy);
+      if (track.curvature[i] >= 0.0011) {
+        for (const side of [-1, 1]) {
+          const ox = nx * side * (ROAD_HALF + 5);
+          const oy = ny * side * (ROAD_HALF + 5);
+          const p = track.points[i];
+          const q = track.points[(i + 1) % N];
+          const path = (Math.floor(i / 7) % 2 === 0) ? kerbPath.red : kerbPath.white;
+          path.moveTo(p[0] + ox, p[1] + oy);
+          path.lineTo(q[0] + ox, q[1] + oy);
+        }
+      }
+      // Racing line: a dashed thread down the middle of the sharp corners,
+      // so the braking zone reads even before the kerbs do.
+      if (track.curvature[i] >= 0.0022) {
+        const p = track.points[i];
+        const q = track.points[(i + 1) % N];
+        raceLinePath.moveTo(p[0], p[1]);
+        raceLinePath.lineTo(q[0], q[1]);
       }
     }
-    void stepLen;
-  }
 
-  // Grandstand position: outside the start straight.
-  const standBase = TRACK.points[START_IDX];
-  const standTan = TRACK.tangents[START_IDX];
-  const standN = [-standTan[1], standTan[0]];
+    // Grandstand position: outside the start straight.
+    const startIdx = nearestOn(track, def.startRef[0], def.startRef[1]).index;
+    standBase = track.points[startIdx];
+    standTan = track.tangents[startIdx];
+    standN = [-standTan[1], standTan[0]];
+  }
 
   function drawWorld(state) {
     const player = state.player;
+    const track = state.track;
+    const def = state.trackDef;
+    if (builtFor !== track) rebuildTrackGeometry(track, def);
     const scale = VIEW.width / CAMERA_VIEW_WIDTH;
     const viewW = VIEW.width / scale;
     const viewH = VIEW.height / scale;
@@ -99,36 +126,44 @@ export function createRenderer(canvas) {
     ctx.translate(VIEW.width / scale / 2 - cx, VIEW.height / scale / 2 - cy);
 
     // Sea around the island, sand rim, grass.
-    ctx.fillStyle = PALETTE.sea;
+    ctx.fillStyle = def.sea;
     ctx.fillRect(cx - viewW / 2 - 40, cy - viewH / 2 - 40, viewW + 80, viewH + 80);
     ctx.fillStyle = PALETTE.sand;
     ctx.fillRect(-40, -40, WORLD.width + 80, WORLD.height + 80);
-    ctx.fillStyle = PALETTE.grass;
+    ctx.fillStyle = def.grass;
     ctx.fillRect(0, 0, WORLD.width, WORLD.height);
     // Mown stripes on the infield.
     ctx.fillStyle = PALETTE.grassDark;
     for (let i = 0; i < 8; i += 1) {
       ctx.fillRect(0, 90 + i * 180, WORLD.width, 70);
     }
-    // A lake in the infield.
-    ctx.fillStyle = '#2a7f8f';
-    ctx.beginPath();
-    ctx.ellipse(1180, 620, 150, 80, -0.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.18)';
-    ctx.beginPath();
-    ctx.ellipse(1140, 600, 90, 34, -0.2, 0, Math.PI * 2);
-    ctx.fill();
+    // A lake in the infield (Sunset Coast) or a container yard (Harbour).
+    if (def.lake) {
+      ctx.fillStyle = '#2a7f8f';
+      ctx.beginPath();
+      ctx.ellipse(def.lake[0], def.lake[1], def.lake[2], def.lake[3], -0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.18)';
+      ctx.beginPath();
+      ctx.ellipse(def.lake[0] - 40, def.lake[1] - 20, def.lake[2] * 0.6, def.lake[3] * 0.42, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (def.docks) {
+      for (const d of def.docks) {
+        ctx.fillStyle = d.color;
+        ctx.fillRect(d.x, d.y, d.w, d.h);
+        ctx.fillStyle = 'rgba(255,255,255,0.25)';
+        for (let k = 1; k < 5; k += 1) ctx.fillRect(d.x + (d.w / 5) * k - 2, d.y, 4, d.h);
+      }
+    }
 
     // Corner names painted on the grass.
     ctx.fillStyle = 'rgba(255,246,232,0.5)';
-    ctx.font = '700 26px system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('COASTAL BEND', 1900, 700);
-    ctx.fillText('HAIRPIN', 700, 880);
-    ctx.fillText('SUNSET STRAIGHT', 1100, 1180);
-    ctx.font = '700 20px system-ui, sans-serif';
-    ctx.fillText('S-CURVES', 980, 640);
+    for (const label of def.labels) {
+      ctx.font = `700 ${label.size}px system-ui, sans-serif`;
+      ctx.fillText(label.text, label.x, label.y);
+    }
 
     // Trees and tyre stacks.
     for (const t of state.trees) {
@@ -192,8 +227,8 @@ export function createRenderer(canvas) {
     // Edge lines: two thin strokes along the road edges (not the centreline).
     for (const side of [-1, 1]) {
       const edge = new Path2D();
-      TRACK.points.forEach((p, i) => {
-        const t = TRACK.tangents[i];
+      track.points.forEach((p, i) => {
+        const t = track.tangents[i];
         const x = p[0] + -t[1] * side * (ROAD_HALF - 4);
         const y = p[1] + t[0] * side * (ROAD_HALF - 4);
         if (i === 0) edge.moveTo(x, y);
@@ -212,11 +247,18 @@ export function createRenderer(canvas) {
     ctx.globalAlpha = 0.85;
     ctx.stroke(trackPath);
     ctx.restore();
+    // Racing line through the sharp corners: brake early, turn in late.
+    ctx.save();
+    ctx.strokeStyle = 'rgba(232, 246, 255, 0.65)';
+    ctx.lineWidth = 4;
+    ctx.setLineDash([14, 18]);
+    ctx.stroke(raceLinePath);
+    ctx.restore();
 
     // Start/finish: a checkered band across the road at sample 0.
     {
-      const p = TRACK.points[0];
-      const t = TRACK.tangents[0];
+      const p = track.points[0];
+      const t = track.tangents[0];
       const nx = -t[1];
       const ny = t[0];
       ctx.save();
@@ -245,8 +287,18 @@ export function createRenderer(canvas) {
     }
     ctx.globalAlpha = 1;
 
-    // Particles: nitro flames and off-track dust.
+    // Particles: nitro flames, off-track dust, and drift smoke — the smoke
+    // grows as it fades, so a long slide leaves a visible cloud behind.
     for (const pt of state.particles) {
+      if (pt.kind === 'smoke') {
+        const frac = Math.max(0, pt.life / (pt.maxLife || 0.9));
+        ctx.globalAlpha = frac * 0.55;
+        ctx.fillStyle = '#e8e4da';
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, (pt.size || 10) * (1.6 - frac * 0.6), 0, Math.PI * 2);
+        ctx.fill();
+        continue;
+      }
       ctx.globalAlpha = Math.max(0, pt.life * 2.2);
       ctx.fillStyle = pt.kind === 'flame' ? '#ffb13c' : '#cbb98f';
       ctx.beginPath();
@@ -292,28 +344,19 @@ export function createRenderer(canvas) {
     ctx.lineTo(20, 8);
     ctx.closePath();
     ctx.fill();
-    // Body.
-    ctx.fillStyle = '#101216';
-    roundRect(ctx, -24, -13, 48, 26, 8);
-    ctx.fill();
-    ctx.fillStyle = car.color;
-    roundRect(ctx, -22, -11, 44, 22, 7);
-    ctx.fill();
-    // Racing stripe + cockpit + rear wing.
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    ctx.fillRect(-6, -3, 30, 6);
-    ctx.fillStyle = '#141a26';
-    roundRect(ctx, -4, -8, 16, 16, 4);
-    ctx.fill();
-    ctx.fillStyle = car.color;
-    ctx.fillRect(-24, -12, 5, 24);
-    // Number.
-    ctx.fillStyle = '#101216';
-    ctx.font = '800 12px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(car.number), -14, 0.5);
-    ctx.textBaseline = 'alphabetic';
+    // Body: each car has its own silhouette (see opponents.js).
+    paintCarBody(ctx, car);
+    // Brake lights: two red bars at the rear, glowing while braking —
+    // the car ahead of you tells you when it is slowing for a corner.
+    ctx.fillStyle = car.braking ? '#ff2d2d' : '#7a1f1f';
+    ctx.fillRect(-25, -11, 4, 7);
+    ctx.fillRect(-25, 4, 4, 7);
+    if (car.braking) {
+      ctx.fillStyle = 'rgba(255, 45, 45, 0.35)';
+      ctx.beginPath();
+      ctx.arc(-27, 0, 12, 0, Math.PI * 2);
+      ctx.fill();
+    }
     // Nitro flame.
     if (car.nitroOn) {
       ctx.fillStyle = '#ff7a1a';
@@ -401,6 +444,20 @@ export function createRenderer(canvas) {
     ctx.font = '600 13px system-ui, sans-serif';
     ctx.fillText('↑ gas   ↓ brake   ← → steer   SPACE nitro   P pause   M mute', 16, VIEW.height - 14);
 
+    // Drift boost: a gold pill, bottom centre, while the slide pays off.
+    if (state.phase === 'racing' && (player.driftBoost || state.driftFlash > 0)) {
+      ctx.save();
+      ctx.globalAlpha = player.driftBoost ? 1 : Math.min(1, state.driftFlash);
+      ctx.fillStyle = PALETTE.gold;
+      roundRect(ctx, 565, VIEW.height - 44, 150, 30, 15);
+      ctx.fill();
+      ctx.fillStyle = '#1a1033';
+      ctx.font = '800 15px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('DRIFT BOOST!', 640, VIEW.height - 23);
+      ctx.restore();
+    }
+
     // Warnings and flashes.
     if (state.phase === 'racing' && player.wrongWay) {
       ctx.textAlign = 'center';
@@ -465,11 +522,12 @@ export function createRenderer(canvas) {
     const s = Math.min(sx, sy);
     const ox = x0 + 12 + ((w - 24) - WORLD.width * s) / 2;
     const oy = y0 + 12 + ((h - 24) - WORLD.height * s) / 2;
+    const track = state.track;
     ctx.strokeStyle = '#8b93a3';
     ctx.lineWidth = 5;
     ctx.lineJoin = 'round';
     ctx.beginPath();
-    TRACK.points.forEach((p, i) => {
+    track.points.forEach((p, i) => {
       const x = ox + p[0] * s;
       const y = oy + p[1] * s;
       if (i === 0) ctx.moveTo(x, y);
@@ -480,8 +538,8 @@ export function createRenderer(canvas) {
     ctx.strokeStyle = '#f5f1e6';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(ox + TRACK.points[0][0] * s - 4, oy + TRACK.points[0][1] * s);
-    ctx.lineTo(ox + TRACK.points[0][0] * s + 4, oy + TRACK.points[0][1] * s);
+    ctx.moveTo(ox + track.points[0][0] * s - 4, oy + track.points[0][1] * s);
+    ctx.lineTo(ox + track.points[0][0] * s + 4, oy + track.points[0][1] * s);
     ctx.stroke();
     for (const car of state.cars) {
       ctx.fillStyle = car.color;
@@ -499,7 +557,7 @@ export function createRenderer(canvas) {
     ctx.fillStyle = PALETTE.muted;
     ctx.font = '700 11px system-ui, sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText('SUNSET COAST — 5.9 KM', x0 + 10, y0 + 16);
+    ctx.fillText(`${state.trackDef.name} — ${track.km.toFixed(1)} KM`, x0 + 10, y0 + 16);
   }
 
   function drawTitle(state, ui) {
@@ -529,7 +587,25 @@ export function createRenderer(canvas) {
 
     ctx.fillStyle = PALETTE.text;
     ctx.font = '800 15px system-ui, sans-serif';
-    ctx.fillText('DIFFICULTY  —  press 1 / 2 / 3 or click', 90, 360);
+    ctx.fillText('TRACK  —  press T or click', 90, 352);
+    TITLE_UI.trackBtns.forEach((b) => {
+      const def = TRACK_DEFS.find((d) => d.id === b.id);
+      const active = ui.track === b.id;
+      ctx.fillStyle = active ? PALETTE.gold : 'rgba(255,255,255,0.10)';
+      roundRect(ctx, b.x, b.y, b.w, b.h, 10);
+      ctx.fill();
+      ctx.fillStyle = active ? '#1a1033' : PALETTE.text;
+      ctx.font = '800 13px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(def.name, b.x + b.w / 2, b.y + 20);
+      ctx.font = '600 10px system-ui, sans-serif';
+      ctx.fillText(def.tagline, b.x + b.w / 2, b.y + 37);
+    });
+    ctx.textAlign = 'left';
+
+    ctx.fillStyle = PALETTE.text;
+    ctx.font = '800 15px system-ui, sans-serif';
+    ctx.fillText('DIFFICULTY  —  press 1 / 2 / 3 or click', 90, 448);
     const diffs = Object.entries(DIFFICULTY);
     TITLE_UI.diffBtns.forEach((b, i) => {
       const key = diffs[i][0];
@@ -559,16 +635,16 @@ export function createRenderer(canvas) {
 
     ctx.fillStyle = PALETTE.muted;
     ctx.font = '600 15px system-ui, sans-serif';
-    ctx.fillText('↑ / W gas    ↓ / S brake    ← → / A D steer', 90, 664 - 40);
-    ctx.fillText('SPACE nitro    P pause    R restart    M mute', 90, 664 - 16);
+    ctx.fillText('↑ / W gas    ↓ / S brake    ← → / A D steer', 90, 664 - 26);
+    ctx.fillText('SPACE nitro    P pause    R restart    M mute    T track', 90, 664 - 6);
     if (ui.best) {
       ctx.fillStyle = PALETTE.gold;
       ctx.font = '800 17px system-ui, sans-serif';
-      ctx.fillText(`BEST RACE  ${formatTime(ui.best)}`, 90, 420);
+      ctx.fillText(`BEST RACE  ${formatTime(ui.best)}`, 90, 542);
     } else {
       ctx.fillStyle = PALETTE.muted;
       ctx.font = '600 15px system-ui, sans-serif';
-      ctx.fillText('No race yet — set your first time.', 90, 420);
+      ctx.fillText('No race yet — set your first time.', 90, 542);
     }
     // Right side: live circuit behind the panel + a caption.
     ctx.textAlign = 'right';
@@ -619,7 +695,7 @@ export function createRenderer(canvas) {
     ctx.fillStyle = PALETTE.muted;
     ctx.font = '600 18px system-ui, sans-serif';
     ctx.fillText(
-      player.position === 1 ? 'Sunset Coast is yours. The crowd goes home happy.' : 'So close — the hairpin remembers everything.',
+      player.position === 1 ? `${state.trackDef.name} is yours. The crowd goes home happy.` : 'So close — the hairpin remembers everything.',
       640, py + 172,
     );
     ctx.fillStyle = PALETTE.text;
@@ -628,8 +704,8 @@ export function createRenderer(canvas) {
     const bestLap = player.lapTimes.length ? Math.min(...player.lapTimes) * 1000 : Infinity;
     ctx.fillStyle = PALETTE.gold;
     ctx.fillText(`BEST LAP  ${formatTime(bestLap)}`, 640, py + 256);
-    // Standings: gaps to the winner — a rival still racing shows +seconds
-    // from the distance left, never DNF (the race ends when YOU finish).
+    // Standings: gaps to the winner (see race.js — never DNF, the race
+    // ends when YOU finish).
     const order = [...state.cars].sort((a, b) => a.position - b.position);
     const winner = order[0];
     ctx.font = '700 18px system-ui, sans-serif';
@@ -644,17 +720,7 @@ export function createRenderer(canvas) {
       ctx.fillStyle = isPlayer ? PALETTE.gold : PALETTE.text;
       ctx.fillText(car.name, px + 120, y);
       ctx.textAlign = 'right';
-      let gap;
-      if (car === winner) {
-        gap = car.finished ? formatTime(car.finishTime * 1000) : formatTime(state.raceTime * 1000);
-      } else if (car.finished && winner.finished) {
-        gap = `+${(car.finishTime - winner.finishTime).toFixed(1)}s`;
-      } else {
-        const dist = Math.max(0, winner.s - car.s);
-        const pace = Math.max(120, car.speed || 300);
-        gap = `+${(dist / pace).toFixed(1)}s`;
-      }
-      ctx.fillText(gap, px + pw - 60, y);
+      ctx.fillText(resultGap(state, car, winner), px + pw - 60, y);
       ctx.textAlign = 'center';
     });
     ctx.fillStyle = PALETTE.muted;
