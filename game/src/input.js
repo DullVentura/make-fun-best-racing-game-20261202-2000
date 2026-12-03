@@ -16,6 +16,7 @@ const PAUSE = new Set(['KeyP', 'Escape']);
 const MUTE = new Set(['KeyM']);
 const RESTART = new Set(['KeyR']);
 const DIFF = { Digit1: 'rookie', Digit2: 'pro', Digit3: 'ace' };
+const TRACK_CYCLE = new Set(['KeyT']);
 
 export function createInput(target) {
   let left = false;
@@ -25,6 +26,7 @@ export function createInput(target) {
   let nitro = false;
   let actions = 0;
   let difficulty = null;
+  let trackCycle = false;
   let click = null;
 
   window.addEventListener('keydown', (event) => {
@@ -41,6 +43,8 @@ export function createInput(target) {
       if (!event.repeat) actions |= ACTION_MUTE;
     } else if (RESTART.has(event.code)) {
       if (!event.repeat) actions |= ACTION_RESTART;
+    } else if (TRACK_CYCLE.has(event.code)) {
+      if (!event.repeat) trackCycle = true;
     } else if (DIFF[event.code]) {
       difficulty = DIFF[event.code];
     } else return;
@@ -87,6 +91,11 @@ export function createInput(target) {
       const d = difficulty;
       difficulty = null;
       return d;
+    },
+    takeTrackCycle() {
+      const t = trackCycle;
+      trackCycle = false;
+      return t;
     },
     takeClick() {
       const c = click;
