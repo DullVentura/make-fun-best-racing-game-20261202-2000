@@ -7,6 +7,7 @@
 // stages that scene instead of running the loop, paints it twice and sets
 // window.__shotReady for a screenshot.
 import { BEST_KEY, STEP } from './config.js';
+import { TRACK_DEFS } from './tracks.js';
 import { createRandom } from './random.js';
 import { createWorld, EVENT_FINISH, EVENT_GO, EVENT_LAP } from './world.js';
 import {
@@ -24,6 +25,8 @@ const params = new URLSearchParams(window.location.search);
 const shot = params.get('shot');
 const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
 const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
+const trackParam = params.get('track');
+const initialTrack = TRACK_DEFS.some((d) => d.id === trackParam) ? trackParam : 'sunset';
 
 window.__errors = [];
 window.addEventListener('error', (e) => window.__errors.push(String(e.message || e.error)));
@@ -31,14 +34,14 @@ window.addEventListener('unhandledrejection', (e) => window.__errors.push(String
 
 const canvas = document.getElementById('game');
 const status = document.getElementById('status');
-const world = createWorld(createRandom(seed));
+const world = createWorld(createRandom(seed), initialTrack);
 const renderer = createRenderer(canvas);
 const audio = createAudio();
 
 window.__game = {
   screen: '', phase: '', speedKmh: 0, lap: 1, pos: 8,
   raceTime: 0, finished: false, nitro: 100, offTrack: false,
-  wrongWay: false, difficulty: 'pro', seed,
+  wrongWay: false, difficulty: 'pro', seed, track: initialTrack,
 };
 
 function readBest() {
@@ -69,6 +72,7 @@ function syncDebug(screen) {
     offTrack: p.offTrack,
     wrongWay: p.wrongWay,
     difficulty: world.state.difficulty,
+    track: world.state.trackId,
   });
 }
 
@@ -77,7 +81,7 @@ function runShot(name) {
   window.__shotDebug = scene.debug;
   let painted = 0;
   function paint() {
-    renderer.draw(world.state, scene.screen, { best: scene.best, difficulty: 'pro', muted: false });
+    renderer.draw(world.state, scene.screen, { best: scene.best, difficulty: 'pro', muted: false, track: world.state.trackId });
     syncDebug(scene.screen);
     painted += 1;
     if (painted < 2) requestAnimationFrame(paint);
@@ -91,6 +95,7 @@ function runGame() {
   let screen = SCREEN_TITLE;
   let best = readBest();
   let difficulty = 'pro';
+  let trackId = initialTrack;
   let accumulator = 0;
   let last = performance.now();
   let lastCount = -1;
@@ -102,7 +107,7 @@ function runGame() {
 
   function startRace() {
     audio.unlock();
-    world.reset(difficulty);
+    world.reset(difficulty, trackId);
     accumulator = 0;
     lastCount = -1;
     screen = SCREEN_PLAY;
@@ -110,7 +115,7 @@ function runGame() {
   }
 
   function toTitle() {
-    world.reset(difficulty);
+    world.reset(difficulty, trackId);
     screen = SCREEN_TITLE;
     announce('Sunset Coast GP. Press Enter or click Start Race.');
   }
@@ -136,7 +141,12 @@ function runGame() {
     const diff = input.takeDifficulty();
     if (diff) {
       difficulty = diff;
-      if (screen === SCREEN_TITLE) world.reset(difficulty);
+      if (screen === SCREEN_TITLE) world.reset(difficulty, trackId);
+    }
+    if (input.takeTrackCycle()) {
+      const i = TRACK_DEFS.findIndex((d) => d.id === trackId);
+      trackId = TRACK_DEFS[(i + 1) % TRACK_DEFS.length].id;
+      if (screen === SCREEN_TITLE) world.reset(difficulty, trackId);
     }
     if (actions & ACTION_MUTE) {
       muted = !muted;
@@ -144,10 +154,17 @@ function runGame() {
     }
     const click = input.takeClick();
     if (screen === SCREEN_TITLE) {
+      for (let i = 0; i < TITLE_UI.trackBtns.length; i += 1) {
+        if (inRect(click, TITLE_UI.trackBtns[i])) {
+          trackId = TITLE_UI.trackBtns[i].id;
+          world.reset(difficulty, trackId);
+          return;
+        }
+      }
       for (let i = 0; i < TITLE_UI.diffBtns.length; i += 1) {
         if (inRect(click, TITLE_UI.diffBtns[i])) {
           difficulty = ['rookie', 'pro', 'ace'][i];
-          world.reset(difficulty);
+          world.reset(difficulty, trackId);
           return;
         }
       }
@@ -222,7 +239,7 @@ function runGame() {
     } else {
       accumulator = 0;
     }
-    renderer.draw(world.state, screen, { best, difficulty, muted });
+    renderer.draw(world.state, screen, { best, difficulty, muted, track: trackId });
     syncDebug(screen);
   }
 
